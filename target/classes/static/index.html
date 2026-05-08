@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>高校选课管理 — 批量导入与检索</title>
+    <link rel="stylesheet" href="/css/style.css"/>
+</head>
+<body>
+<header>
+    <h1>高校选课管理系统</h1>
+    <p class="hint">每行 CSV：<code>学生ID,课程ID,课程名称,课程类型</code>；类型可省略，将由系统按课程名称推断。</p>
+</header>
+
+<main>
+    <section class="panel">
+        <h2>CSV 批量导入</h2>
+        <textarea id="csvInput" rows="12" placeholder="S000001,C000001,Java程序设计,专业课&#10;S000002,C000001,Java程序设计,专业课&#10;S000001,C000002,大学英语,公共课"></textarea>
+        <div class="actions">
+            <button type="button" id="btnImport">提交到后端（去重、排序、分类）</button>
+            <span id="importStatus" class="status"></span>
+        </div>
+    </section>
+
+    <section class="panel">
+        <h2>选课检索</h2>
+        <div class="row">
+            <input type="text" id="searchQ" placeholder="按学生ID / 课程ID / 课程名 / 类型 关键词"/>
+            <button type="button" id="btnSearch">检索</button>
+            <button type="button" id="btnListAll">显示全部</button>
+        </div>
+        <p class="hint">检索针对已入库数据。单次 CSV 内相同学生+课程只保留首条；多次导入同一选课主键时，后一次会覆盖名称与类型。</p>
+    </section>
+
+    <section class="panel">
+        <h2>处理结果（按课程类型）</h2>
+        <div id="result"></div>
+    </section>
+</main>
+
+<script src="/js/app.js"></script>
+</body>
+</html>

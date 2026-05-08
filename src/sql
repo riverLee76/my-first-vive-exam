@@ -1,0 +1,13 @@
+SELECT e.course_id, c.course_name, COUNT(*) AS enroll_count
+FROM enrollments e
+JOIN courses c ON e.course_id = c.course_id
+GROUP BY e.course_id, c.course_name
+ORDER BY enroll_count DESC;
+
+SELECT e.course_id, c.course_name, COUNT(*) AS enroll_count
+FROM enrollments e
+JOIN courses c ON e.course_id = c.course_id
+WHERE c.course_type = '专业课'
+GROUP BY e.course_id, c.course_name
+HAVING COUNT(*) > 50
+ORDER BY enroll_count ASC;

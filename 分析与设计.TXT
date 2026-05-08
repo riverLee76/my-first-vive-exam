@@ -1,0 +1,183 @@
+================================================================================
+  高校选课管理系统 — 核心数据架构分析与设计（简化版）
+================================================================================
+说明：基于「选课去重/排序/分类」「按课程类型与关键词检索」等核心能力，
+      聚焦数据模型、并发与索引三部分，非完整系统概要设计。
+
+--------------------------------------------------------------------------------
+一、核心数据模型
+--------------------------------------------------------------------------------
+
+1.1 实体与字段补充
+
+（1）学生表 students
+    - student_id        VARCHAR(32)   PK    学号/学生唯一标识（如 S+数字）
+    - name              VARCHAR(64)         姓名
+    - dept_id           VARCHAR(32)   FK    院系（可选关联 departments）
+    - grade             VARCHAR(16)         年级/入学年份（可选）
+    - status            VARCHAR(16)         学籍状态：在读/休学/毕业等
+    - created_at        DATETIME            建档时间
+    - updated_at        DATETIME            更新时间
+
+（2）教师表 teachers（新增）
+    - teacher_id        VARCHAR(32)   PK    工号（如 T+数字）
+    - name              VARCHAR(64)         姓名
+    - dept_id           VARCHAR(32)   FK    所属院系
+    - title             VARCHAR(32)         职称（可选）
+    - status            VARCHAR(16)         在职/离职
+    - created_at        DATETIME
+    - updated_at        DATETIME
+
+（3）课程表 courses
+    - course_id         VARCHAR(32)   PK    课程代码（如 C+数字）
+    - course_name       VARCHAR(128)        课程名称
+    - course_type       VARCHAR(16)         公共课/专业课/选修课等
+    - credit            DECIMAL(4,1)        学分（可选）
+    - capacity          INT                 容量上限（与抢课并发强相关）
+    - teacher_id        VARCHAR(32)   FK    主讲教师（一门课可扩展为多教师，见下）
+    - semester          VARCHAR(32)         开课学期（如 2026-春）
+    - status            VARCHAR(16)         开设/停开
+    - created_at        DATETIME
+    - updated_at        DATETIME
+
+    说明：若业务需要「一门课多位教师」，可增加关联表 course_teachers
+    （course_id, teacher_id, role） 替代 courses 上单字段 teacher_id。
+
+（4）选课记录表 enrollments（与业务主键一致）
+    - student_id        VARCHAR(32)   PK(1) 学生
+    - course_id         VARCHAR(32)   PK(2) 课程
+    - enroll_time       DATETIME            选课成功时间
+    - source            VARCHAR(32)         来源：Web/导入等（可选）
+    - remark            VARCHAR(255)        备注（可选）
+
+    关联：student_id → students.student_id
+          course_id  → courses.course_id
+
+（5）可选扩展（不展开细节，便于教务统计与权限）
+    - departments（院系）
+    - offerings / course_classes（开课班：同一 course 多班级、时间地点）
+    若仅聚焦「学生-课程」选课，可暂不建 offering，容量放在 courses.capacity。
+
+1.2 表间关联关系（文字）
+
+    students 1 —— N enrollments（一名学生多条选课记录）
+    courses  1 —— N enrollments（一门课程多条选课记录）
+    teachers 1 —— N courses（一名教师可主讲多门课；若多对多则经 course_teachers）
+    departments 1 —— N students / teachers（可选）
+
+    enrollments 为 students 与 courses 的关联表，同时承载业务属性（选课时间等），
+    采用 (student_id, course_id) 复合主键即可保证同一学生对同一课程仅一条记录，
+    与「studentId + courseId 去重」规则一致。
+
+1.3 ER 图（文本示意）
+
+    ┌─────────────────┐         ┌─────────────────┐
+    │  departments    │         │    teachers     │
+    │  PK dept_id     │◄──┐     │  PK teacher_id  │
+    └────────┬────────┘   │     │  FK dept_id     │
+             │            └─────┤                 │
+             │                  └────────┬────────┘
+             │                           │
+             ▼                           ▼
+    ┌─────────────────┐         ┌─────────────────┐
+    │    students     │         │    courses      │
+    │  PK student_id  │         │  PK course_id   │
+    │  FK dept_id     │         │  FK teacher_id  │
+    └────────┬────────┘         │  capacity, type │
+             │                  └────────┬────────┘
+             │                           │
+             │    ┌──────────────────────┘
+             │    │
+             ▼    ▼
+    ┌─────────────────┐
+    │  enrollments    │
+    │  PK student_id  │───► students
+    │  PK course_id   │───► courses
+    │  enroll_time    │
+    └─────────────────┘
+
+
+--------------------------------------------------------------------------------
+二、选课高峰期的并发风险与对策
+--------------------------------------------------------------------------------
+
+2.1 核心并发问题（简要分析）
+
+（1）超选（容量击穿）
+    多名学生在极短时间内对同一门课提交选课，应用层若采用「先查已选人数再插入」
+    的非原子流程，可能出现并发读到的剩余名额均大于 0，导致插入条数超过
+    courses.capacity。
+
+（2）重复选课
+    若依赖应用层去重而无数据库唯一约束，重复提交或重试可能造成重复插入；
+    复合主键 (student_id, course_id) 可在数据库层兜底。
+
+（3）热点行锁竞争
+    热门课程对应 courses 行或统计行被频繁更新，易形成行锁等待，拖高响应时间。
+
+2.2 一个简单可行的解决方案（推荐组合）
+
+    方案：数据库层「容量校验 + 原子扣减」与唯一约束联合使用。
+
+    具体做法示例（思路级）：
+    - 在 enrollments 上保留 (student_id, course_id) 主键或唯一索引，杜绝重复选课。
+    - 抢课时使用单条原子 UPDATE，仅当已选人数 < capacity 时插入或计数加一，
+      例如在事务内：
+        UPDATE courses SET enrolled_count = enrolled_count + 1
+        WHERE course_id = ? AND enrolled_count < capacity;
+      根据受影响行数是否为 1 判断是否抢课成功；失败则回滚或提示名额已满。
+      （若课程表不增加 enrolled_count，也可用带条件的子查询或存储过程，
+       核心是「判断与变更」在同一 SQL/同一事务内完成，避免先读后写竞态。）
+
+    该方案实现成本低，不依赖复杂中间件，能有效缓解超选问题；更大规模可再引入
+    队列削峰、Redis 预减库存等，但已超出「简单可行」范畴。
+
+--------------------------------------------------------------------------------
+三、索引设计（选课记录表、课程表）
+--------------------------------------------------------------------------------
+
+3.1 选课记录表 enrollments
+
+    索引 A：（主键索引 / PRIMARY KEY / 聚簇索引，依具体引擎而定）
+            列：(student_id, course_id)
+            类型：唯一聚簇主键（MySQL InnoDB 下主键通常为聚簇索引）
+            理由：支撑按学生+课程唯一定位、去重；高频按学生查课表时，左前缀
+                  student_id 可走索引；与业务主键一致。
+
+    索引 B：二级索引
+            列：(course_id, student_id) 或单列 (course_id)
+            类型：非唯一二级索引（NONCLUSTERED / SECONDARY）
+            理由：教务侧「按课程名单」「每门课选课人数统计」、与 courses 做 JOIN
+                  时以 course_id 为驱动；复合 (course_id, student_id) 便于
+                  按课程列出学生且避免额外排序（视查询模式而定）。
+
+    索引 C（可选）：
+            列：(enroll_time)
+            类型：二级索引
+            理由：按时间范围查询退课/审计、批量导出；若此类查询极少可省略。
+
+3.2 课程表 courses
+
+    索引 D：（主键索引）
+            列：course_id
+            类型：主键（聚簇）
+            理由：所有按课号点查、与 enrollments 连接的基础。
+
+    索引 E：
+            列：(teacher_id)
+            类型：二级索引
+            理由：按教师查授课列表。
+
+    索引 F（视查询而定）：
+            列：(semester, course_type) 或 (course_type, semester)
+            类型：二级索引
+            理由：学期内按课程类型筛选（与前端分类、检索一致）；具体列顺序以
+                  WHERE 过滤选择性高的列靠前为原则。
+
+    索引 G（若采用 enrolled_count 做原子抢课）：
+            列：(course_id) 已由主键覆盖；若存在按「剩余名额」筛选的列表页，
+            需谨慎增加表达式/生成列索引，一般仍以主键与 teacher_id 为主即可。
+
+--------------------------------------------------------------------------------
+（完）
+================================================================================
